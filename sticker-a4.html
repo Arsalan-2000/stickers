@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>چیدمان استیکر روی A4</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Tahoma,Vazirmatn,sans-serif;background:#2b2d31;color:#eee;display:flex;height:100vh;overflow:hidden}
+aside{width:290px;min-width:290px;background:#1e1f22;padding:14px;overflow-y:auto;border-left:1px solid #111}
+h1{font-size:16px;margin:0 0 12px}
+fieldset{border:1px solid #3a3c42;border-radius:8px;margin:0 0 12px;padding:10px}
+legend{font-size:12px;color:#9aa}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;margin:6px 0}
+input[type=number]{width:70px;background:#2b2d31;color:#fff;border:1px solid #444;border-radius:5px;padding:4px}
+input[type=range]{flex:1}
+button{background:#4f6bed;color:#fff;border:0;border-radius:6px;padding:7px 10px;font:inherit;font-size:13px;cursor:pointer;margin:3px 0;width:100%}
+button.sec{background:#3a3c42}
+button:hover{filter:brightness(1.15)}
+#tray{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#tray img{width:54px;height:54px;object-fit:contain;background:#fff;border-radius:4px;cursor:pointer;border:2px solid transparent}
+#tray img:hover{border-color:#4f6bed}
+main{flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;padding:16px}
+#page{background:#fff;position:relative;box-shadow:0 4px 30px #000a;flex:none;direction:ltr}
+.cell{position:absolute;overflow:hidden;outline:1px dashed #bbb;cursor:grab;touch-action:none;display:flex;align-items:center;justify-content:center;color:#bbb;font-size:12px}
+.cell.sel{outline:2px solid #4f6bed;z-index:2}
+.cell img{position:absolute;max-width:none;pointer-events:none;user-select:none;-webkit-user-drag:none}
+.hint{font-size:11px;color:#9aa;line-height:1.7}
+</style>
+</head>
+<body>
+<aside>
+  <h1>چیدمان استیکر روی A4</h1>
+  <fieldset><legend>تصاویر</legend>
+    <input type="file" id="files" accept="image/*" multiple hidden>
+    <button onclick="files.click()">انتخاب تصاویر…</button>
+    <button class="sec" onclick="fillAll()">پر کردن همه خانه‌ها (تکرار تصاویر)</button>
+    <div id="tray"></div>
+    <div class="hint">روی بندانگشتی کلیک کن تا در خانهٔ انتخاب‌شده قرار بگیرد، یا بکشش داخل یک خانه.</div>
+  </fieldset>
+  <fieldset><legend>صفحه</legend>
+    <label>ستون <input type="number" id="cols" value="3" min="1" max="20"></label>
+    <label>سطر <input type="number" id="rows" value="4" min="1" max="30"></label>
+    <label>فاصله بین خانه‌ها (mm) <input type="number" id="gap" value="3" min="0" step="0.5"></label>
+    <label>حاشیه صفحه (mm) <input type="number" id="mar" value="8" min="0" step="0.5"></label>
+    <label>افقی (Landscape) <input type="checkbox" id="land"></label>
+    <label>خطوط برش در خروجی <input type="checkbox" id="cut"></label>
+  </fieldset>
+  <fieldset><legend>خانهٔ انتخاب‌شده</legend>
+    <label>زوم <input type="range" id="zoom" min="0.1" max="8" step="0.01" value="1"></label>
+    <button class="sec" onclick="resetCell()">ریست زوم و جابه‌جایی</button>
+    <button class="sec" onclick="applyAll()">اعمال همین زوم/موقعیت روی همه</button>
+    <button class="sec" onclick="clearCell()">خالی کردن خانه</button>
+    <div class="hint">داخل خانه بکش تا تصویر جابه‌جا شود. چرخ ماوس = زوم. دابل‌کلیک = ریست. کادر ثابت می‌ماند و فقط تصویر داخلش حرکت می‌کند.</div>
+  </fieldset>
+  <fieldset><legend>خروجی</legend>
+    <label>کیفیت <select id="dpi"><option value="150">150 dpi</option><option value="300" selected>300 dpi</option></select></label>
+    <button onclick="exportPDF()">دانلود PDF</button>
+    <button onclick="exportPNG()">دانلود تصویر PNG</button>
+  </fieldset>
+</aside>
+<main><div id="page"></div></main>
+
+<script>
+const $=id=>document.getElementById(id);
+const page=$('page');
+let imgs=[], cells=[], sel=0, S=2, cellEls=[];
+
+function dims(){
+  const cols=Math.max(1,+$('cols').value||1), rows=Math.max(1,+$('rows').value||1);
+  const gap=Math.max(0,+$('gap').value||0), mar=Math.max(0,+$('mar').value||0);
+  const land=$('land').checked, W=land?297:210, H=land?210:297;
+  const cw=(W-2*mar-(cols-1)*gap)/cols, ch=(H-2*mar-(rows-1)*gap)/rows;
+  return {cols,rows,gap,mar,land,W,H,cw,ch,cut:$('cut').checked};
+}
+function cellRect(d,i){
+  const c=i%d.cols, r=Math.floor(i/d.cols);
+  return {x:d.mar+c*(d.cw+d.gap), y:d.mar+r*(d.ch+d.gap)};
+}
+// geometry shared by preview and export (units: mm)
+function imgBox(d,c){
+  const im=imgs[c.img].el;
+  const base=Math.min(d.cw/im.naturalWidth, d.ch/im.naturalHeight)*c.z;
+  const w=im.naturalWidth*base, h=im.naturalHeight*base;
+  return {w,h,x:d.cw/2+c.x*d.cw-w/2, y:d.ch/2+c.y*d.ch-h/2};
+}
+
+function build(){
+  const d=dims(), n=d.cols*d.rows;
+  while(cells.length<n) cells.push({img:null,z:1,x:0,y:0});
+  cells.length=n; if(sel>=n) sel=0;
+  const m=page.parentElement;
+  S=Math.max(1,Math.min((m.clientWidth-40)/d.W,(m.clientHeight-40)/d.H));
+  page.style.width=d.W*S+'px'; page.style.height=d.H*S+'px';
+  page.innerHTML=''; cellEls=[];
+  for(let i=0;i<n;i++){
+    const p=cellRect(d,i), el=document.createElement('div');
+    el.className='cell';
+    Object.assign(el.style,{left:p.x*S+'px',top:p.y*S+'px',width:d.cw*S+'px',height:d.ch*S+'px'});
+    wire(el,i); page.appendChild(el); cellEls.push(el); place(i);
+  }
+  markSel();
+}
+function place(i){
+  const d=dims(), el=cellEls[i], c=cells[i]; if(!el) return;
+  el.innerHTML='';
+  if(c.img==null){ el.textContent='+'; return; }
+  const b=imgBox(d,c), im=document.createElement('img');
+  im.src=imgs[c.img].url;
+  Object.assign(im.style,{width:b.w*S+'px',height:b.h*S+'px',left:b.x*S+'px',top:b.y*S+'px'});
+  el.appendChild(im);
+}
+function fastMove(i){ // update existing img without rebuilding
+  const el=cellEls[i], im=el.querySelector('img'); if(!im) return;
+  const b=imgBox(dims(),cells[i]);
+  Object.assign(im.style,{width:b.w*S+'px',height:b.h*S+'px',left:b.x*S+'px',top:b.y*S+'px'});
+}
+function markSel(){
+  cellEls.forEach((e,i)=>e.classList.toggle('sel',i===sel));
+  $('zoom').value=cells[sel]?cells[sel].z:1;
+}
+function wire(el,i){
+  let st=null;
+  el.addEventListener('pointerdown',e=>{
+    sel=i; markSel(); if(cells[i].img==null) return;
+    st={x:e.clientX,y:e.clientY,cx:cells[i].x,cy:cells[i].y};
+    el.setPointerCapture(e.pointerId); el.style.cursor='grabbing';
+  });
+  el.addEventListener('pointermove',e=>{
+    if(!st) return; const d=dims();
+    cells[i].x=st.cx+(e.clientX-st.x)/(d.cw*S);
+    cells[i].y=st.cy+(e.clientY-st.y)/(d.ch*S);
+    fastMove(i);
+  });
+  const end=()=>{st=null; el.style.cursor='grab';};
+  el.addEventListener('pointerup',end); el.addEventListener('pointercancel',end);
+  el.addEventListener('wheel',e=>{
+    e.preventDefault(); if(cells[i].img==null) return;
+    sel=i; cells[i].z=Math.min(8,Math.max(0.1,cells[i].z*Math.exp(-e.deltaY*0.0015)));
+    markSel(); fastMove(i);
+  },{passive:false});
+  el.addEventListener('dblclick',()=>{cells[i]={...cells[i],z:1,x:0,y:0}; markSel(); fastMove(i);});
+  el.addEventListener('dragover',e=>e.preventDefault());
+  el.addEventListener('drop',e=>{
+    e.preventDefault(); const k=parseInt(e.dataTransfer.getData('text/plain'));
+    if(!isNaN(k)){ cells[i]={img:k,z:1,x:0,y:0}; sel=i; place(i); markSel(); }
+  });
+}
+
+// images
+$('files').addEventListener('change',async e=>{
+  const list=[...e.target.files];
+  for(const f of list){
+    const url=URL.createObjectURL(f), el=new Image();
+    await new Promise(r=>{el.onload=r; el.onerror=r; el.src=url;});
+    if(!el.naturalWidth) continue;
+    imgs.push({url,el});
+  }
+  e.target.value='';
+  renderTray();
+  // fill empty cells sequentially with newly added images
+  let k=imgs.length-list.length; if(k<0)k=0;
+  for(let i=0;i<cells.length&&k<imgs.length;i++){
+    if(cells[i].img==null){cells[i]={img:k++,z:1,x:0,y:0};}
+  }
+  build();
+});
+function renderTray(){
+  const t=$('tray'); t.innerHTML='';
+  imgs.forEach((o,k)=>{
+    const im=document.createElement('img'); im.src=o.url; im.draggable=true;
+    im.addEventListener('dragstart',e=>e.dataTransfer.setData('text/plain',k));
+    im.addEventListener('click',()=>{
+      cells[sel]={img:k,z:1,x:0,y:0}; place(sel);
+      if(sel<cells.length-1) sel++; markSel();
+    });
+    t.appendChild(im);
+  });
+}
+function fillAll(){
+  if(!imgs.length) return;
+  cells=cells.map((c,i)=>({img:i%imgs.length,z:1,x:0,y:0})); build();
+}
+function resetCell(){cells[sel]={...cells[sel],z:1,x:0,y:0}; place(sel); markSel();}
+function clearCell(){cells[sel]={img:null,z:1,x:0,y:0}; place(sel);}
+function applyAll(){const s=cells[sel]; cells=cells.map(c=>({...c,z:s.z,x:s.x,y:s.y})); build();}
+$('zoom').addEventListener('input',e=>{
+  if(cells[sel]&&cells[sel].img!=null){cells[sel].z=+e.target.value; fastMove(sel);}
+});
+['cols','rows','gap','mar','land'].forEach(id=>$(id).addEventListener('input',build));
+window.addEventListener('resize',build);
+
+// export
+function renderCanvas(){
+  const d=dims(), k=(+$('dpi').value)/25.4;
+  const cv=document.createElement('canvas');
+  cv.width=Math.round(d.W*k); cv.height=Math.round(d.H*k);
+  const g=cv.getContext('2d');
+  g.fillStyle='#fff'; g.fillRect(0,0,cv.width,cv.height);
+  g.imageSmoothingQuality='high';
+  cells.forEach((c,i)=>{
+    const p=cellRect(d,i);
+    if(c.img!=null){
+      const b=imgBox(d,c);
+      g.save(); g.beginPath(); g.rect(p.x*k,p.y*k,d.cw*k,d.ch*k); g.clip();
+      g.drawImage(imgs[c.img].el,(p.x+b.x)*k,(p.y+b.y)*k,b.w*k,b.h*k);
+      g.restore();
+    }
+    if(d.cut){
+      g.save(); g.strokeStyle='#999'; g.lineWidth=Math.max(1,k*0.2); g.setLineDash([k*2,k*1.5]);
+      g.strokeRect(p.x*k,p.y*k,d.cw*k,d.ch*k); g.restore();
+    }
+  });
+  return cv;
+}
+function save(blob,name){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+function exportPNG(){
+  renderCanvas().toBlob(b=>save(b,'stickers-a4.png'),'image/png');
+}
+async function exportPDF(){
+  const d=dims(), cv=renderCanvas();
+  const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.95));
+  const jpg=new Uint8Array(await blob.arrayBuffer()), enc=new TextEncoder();
+  const pw=d.land?841.89:595.28, ph=d.land?595.28:841.89;
+  const chunks=[], offs=[]; let len=0;
+  const push=x=>{const b=typeof x==='string'?enc.encode(x):x; chunks.push(b); len+=b.length;};
+  const obj=(n,body)=>{offs[n]=len; push(n+' 0 obj\n'+body+'\nendobj\n');};
+  push('%PDF-1.4\n');
+  obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2,'<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  obj(3,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+  offs[4]=len;
+  push(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
+  push(jpg); push('\nendstream\nendobj\n');
+  const cs=`q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+  obj(5,`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+  const x=len; let xr='xref\n0 6\n0000000000 65535 f \n';
+  for(let i=1;i<=5;i++) xr+=String(offs[i]).padStart(10,'0')+' 00000 n \n';
+  push(xr+`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${x}\n%%EOF`);
+  save(new Blob(chunks,{type:'application/pdf'}),'stickers-a4.pdf');
+}
+
+build();
+</script>
+</body>
+</html>
